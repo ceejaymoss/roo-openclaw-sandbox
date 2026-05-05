@@ -40,7 +40,7 @@ from ..points_request_approval import (
     remember_points_request_summary,
 )
 from ..slack_client import post_message
-from ..config import get_settings
+from ..config import get_settings, model_spec
 from ..coworking_booking_intents import (
     get_coworking_intent_store,
     is_retryable_coworking_exception,
@@ -767,14 +767,15 @@ Original text:
 
         # Use GPT-5.2 with thinking mode for higher quality tone rewrites
         openai_client = get_llm_client("openai")
+        _spec = model_spec("skill_heavy")
         response = await openai_client.chat(
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            model="gpt-5.2",
-            max_tokens=8192,
-            reasoning_effort="high"
+            model=_spec.model,
+            max_tokens=_spec.max_tokens,
+            reasoning_effort=_spec.reasoning_effort,
         )
 
         return response.content
@@ -1003,10 +1004,11 @@ Example: {{"title": "Workshop Schedule Update", "body": "The AI workshop has bee
 
 JSON:"""
             openai_client = get_llm_client("openai")
+            _spec = model_spec("extract_json")
             extract_response = await openai_client.chat([
                 {"role": "system", "content": "You extract structured data from text. Return valid JSON only."},
                 {"role": "user", "content": extract_prompt}
-            ], model="gpt-4o-mini", max_tokens=1024)
+            ], model=_spec.model, max_tokens=_spec.max_tokens)
 
             try:
                 content = extract_response.content.strip()
@@ -1221,10 +1223,11 @@ Previous conversation (if any):
 Answer the question using ONLY the event data above. Keep your answer concise."""
 
             openai_client = get_llm_client("openai")
+            _spec = model_spec("skill_reasoning")
             response = await openai_client.chat([
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
-            ], model="gpt-5", max_tokens=4096, reasoning_effort="high")
+            ], model=_spec.model, max_tokens=_spec.max_tokens, reasoning_effort=_spec.reasoning_effort)
             return response.content
 
         return await self._execute_with_llm(skill, text, params, user_id, thread_history)
@@ -1261,9 +1264,10 @@ Respond with ONLY valid JSON, no markdown:
 {{"is_guess": true, "diagnosis": "the diagnosis"}} or {{"is_guess": false, "diagnosis": null}}"""
 
         openai_client = get_llm_client("openai")
+        _spec = model_spec("classify_short")
         response = await openai_client.chat([
             {"role": "user", "content": prompt}
-        ], model="gpt-4o-mini", max_tokens=100)
+        ], model=_spec.model, max_tokens=_spec.max_tokens)
 
         import json as _json
         try:
@@ -4884,7 +4888,7 @@ Keep the response concise but informative."""
         try:
             return get_settings().ROUTER_MODEL
         except Exception:
-            return "gpt-5.4"
+            return model_spec("router_fallback").model
 
     async def _extract_coworking_report_intent_with_llm(self, text: str, params: dict) -> dict:
         """Use GPT-5.4 to extract date/comparison hints for flexible report requests."""

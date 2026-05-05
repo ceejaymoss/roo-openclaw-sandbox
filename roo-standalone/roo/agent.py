@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 from pathlib import Path
 
-from .config import get_settings
+from .config import get_settings, model_spec
 from .content_intent import (
     extract_content_factory_delegation,
     extract_domain,
@@ -739,11 +739,11 @@ Examples:
 Respond with ONLY the skill name (e.g., "connect_users" or "none"):"""
 
         try:
-            settings = get_settings()
+            router_spec = model_spec("router")
             response = await chat([
                 {"role": "system", "content": "You are a skill router. Respond with only the skill name."},
                 {"role": "user", "content": prompt}
-            ], model=settings.ROUTER_MODEL, max_tokens=96, reasoning_effort="low")
+            ], model=router_spec.model, max_tokens=96, reasoning_effort=router_spec.reasoning_effort)
 
             skill_name = response.content.strip().lower()
             # Normalize: both underscores and hyphens should match

@@ -607,7 +607,10 @@ def test_handle_mention_passes_publish_pr_job_from_thread_context_aliases(monkey
     }
 
 
-def test_llm_router_uses_gpt_5_4(monkeypatch):
+def test_llm_router_uses_t1_tier(monkeypatch):
+    """Phase 2: router runs on the T1 tier model with reasoning_effort=low."""
+    from roo.config import MODEL_TIERS
+
     agent = _make_agent()
     captured = {}
 
@@ -616,11 +619,12 @@ def test_llm_router_uses_gpt_5_4(monkeypatch):
         return SimpleNamespace(content="content-factory")
 
     monkeypatch.setattr("roo.agent.chat", fake_chat)
-    monkeypatch.setattr("roo.agent.get_settings", lambda: SimpleNamespace(ROUTER_MODEL="gpt-5.4"))
 
     skill = asyncio.run(agent._select_skill("help me decide what to do next", [], None, None))
 
     assert skill is not None
     assert skill.name == "content-factory"
-    assert captured["model"] == "gpt-5.4"
+    assert captured["model"] == MODEL_TIERS["router"].model
+    assert captured["model"] == "gpt-5-mini"
     assert captured["reasoning_effort"] == "low"
+    assert MODEL_TIERS["router"].tier == "T1"
