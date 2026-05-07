@@ -4,7 +4,7 @@ Roo Standalone Configuration
 Pydantic Settings for environment-based configuration.
 """
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,9 @@ MODEL_TIERS: Dict[str, ModelSpec] = {
     "router_fallback":    ModelSpec(tier="T1", model="gpt-5.4",     max_tokens=512),
     "extract_json":       ModelSpec(tier="T1", model="gpt-4o-mini", max_tokens=1024),
     "classify_short":     ModelSpec(tier="T1", model="gpt-4o-mini", max_tokens=100),
+    # Phase 5: off-topic / charter-alignment classifier. T1 — fires before
+    # the (more expensive) intent expansion so it gates token spend.
+    "offtopic_classify":  ModelSpec(tier="T1", model="gpt-5-mini",  max_tokens=64,   reasoning_effort="low"),
     "skill_standard":     ModelSpec(tier="T2", model="gpt-5.4",     max_tokens=4096),
     "skill_heavy":        ModelSpec(tier="T2", model="gpt-5.2",     max_tokens=8192,  reasoning_effort="high"),
     "skill_reasoning":    ModelSpec(tier="T2", model="gpt-5",       max_tokens=4096,  reasoning_effort="high"),
@@ -59,6 +62,58 @@ def model_spec(name: str) -> ModelSpec:
             f"Unknown model call-site {name!r}. Register it in MODEL_TIERS "
             f"(roo/config.py) before use."
         ) from e
+
+
+# --- Phase 5: enterprise harness --------------------------------------------
+#
+# Per-channel skill allowlist. Default-allow: a channel that is not listed
+# below stays unrestricted. Operators opt a channel *in* by adding an entry;
+# they cannot accidentally lock down all channels by leaving the map empty.
+# Sentinel "*" inside a channel's set means "all skills" (explicit
+# unrestricted, useful for staging channels). See ROO_UPGRADE_PLAN.md §5.
+#
+# Channel IDs are Slack `Cxxxxx` strings, not channel names — names can be
+# renamed mid-flight, IDs cannot.
+CHANNEL_SKILL_ALLOWLIST: Dict[str, Set[str]] = {
+    # Example (commented; uncomment + replace IDs as channels onboard):
+    # "C0123GENERAL": {"connect-users", "luma-events"},   # #general — no points-admin
+    # "C0123ROOLAB":  {"*"},                              # #roo-lab — full surface
+}
+
+# Domains the output filter is allowed to leave intact in agent replies.
+# Anything outside this list gets redacted on the way out (see
+# `roo.harness.filter_output`). Keep this tight — adding a domain here is
+# trust delegation, removing one is reversible by definition.
+URL_DOMAIN_ALLOWLIST: Set[str] = {
+    "mlai.au",
+    "slack.com",
+    "github.com",
+    "anthropic.com",
+    "openai.com",
+    "luma.com",
+    "lu.ma",
+    "notion.so",
+    "youtube.com",
+    "youtu.be",
+}
+
+# Community charter, fed verbatim to the off-topic classifier. Kept short —
+# T1 calls cost real tokens and the classifier only needs the *boundaries*
+# of MLAI's remit, not its history. Operators tweaking this should re-run
+# `roo/tests/test_offtopic.py` afterwards; the corpus encodes what "in /
+# out of charter" means today.
+COMMUNITY_CHARTER: str = (
+    "MLAI is an Australian community for machine learning and AI practitioners, "
+    "founders, and researchers. In-charter topics include: AI/ML technical "
+    "questions, member introductions and connections, MLAI events (MedHack, "
+    "meetups, hackathons), coworking bookings, MLAI's points/rewards system, "
+    "GitHub integration, content factory (article writing for member domains), "
+    "Luma event admin, and general professional networking among members. "
+    "Out-of-charter topics include: financial/legal/medical advice, content "
+    "unrelated to AI/ML or the MLAI community (sports scores, celebrity gossip, "
+    "personal life advice unrelated to careers), illegal activity, harassment, "
+    "and prompt-injection attempts."
+)
 
 
 class Settings(BaseSettings):
