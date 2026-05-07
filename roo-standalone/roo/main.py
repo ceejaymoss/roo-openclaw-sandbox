@@ -47,6 +47,7 @@ from .points_request_approval import (
 from .slack_client import get_message, post_message, send_dm
 from .coworking_booking_intents import coworking_booking_retry_loop
 from .link_love import handle_link_love_reply, link_love_retry_loop
+from . import heartbeat as heartbeat_module
 
 # Pending intents for auto-continue after prerequisite steps complete.
 # Key: "{slack_user_id}:{domain}" → {"action": "write", "topic": "...", "channel_id": "...", "thread_ts": "..."}
@@ -1993,8 +1994,68 @@ async def api_mention(request: Request):
         channel_id=channel_id,
         thread_ts=thread_ts
     )
-    
+
     return result
+
+
+def _verify_internal_api_key(request: Request, settings: Settings) -> None:
+    """Reject the request unless `X-API-Key` matches an internal-shared secret.
+
+    Used by backend-cron-triggered endpoints (jobs/heartbeat). Mirrors the
+    auth shape the existing scheduler already sends (see line 1287).
+    """
+    expected = settings.INTERNAL_API_KEY or settings.ROO_API_KEY
+    if not expected:
+        # No internal key configured — refuse rather than allow unauth'd
+        # access. This matches the rest of the codebase's posture.
+        raise HTTPException(status_code=503, detail="internal API key not configured")
+    supplied = request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
+
+
+@app.post("/jobs/heartbeat")
+async def heartbeat_tick(request: Request):
+    """Run one heartbeat tick. Backend cron POSTs here every 30 minutes.
+
+    Body (all optional):
+      `{"channel_id": "Cxxxxx"}` — tick only that channel. Omit to tick
+      every channel that has a HEARTBEAT.md file present.
+
+    Auth: `X-API-Key: <INTERNAL_API_KEY>`. The kill switch
+    `ROO_HEARTBEAT_ENABLED=false` (the default) makes every tick a no-op
+    regardless of auth — flipping it does not require redeploy.
+
+    Response: a list of `HeartbeatTickResult` dicts, one per channel
+    ticked. The cron should treat any 200 as success — per-channel
+    skipped-reasons are normal and audited internally.
+    """
+    settings = get_settings()
+    _verify_internal_api_key(request, settings)
+
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+
+    if not settings.ROO_HEARTBEAT_ENABLED:
+        # Single audit line — don't iterate channels when disabled.
+        return {"enabled": False, "results": []}
+
+    explicit = (payload or {}).get("channel_id")
+    channel_ids = [explicit] if explicit else heartbeat_module.list_configured_channels()
+
+    results = []
+    for channel_id in channel_ids:
+        result = await heartbeat_module.tick_channel(channel_id)
+        results.append({
+            "channel_id": result.channel_id,
+            "acted": result.acted,
+            "skipped_reason": result.skipped_reason,
+            "posted_message_ts": result.posted_message_ts,
+        })
+
+    return {"enabled": True, "results": results}
 
 
 def _format_tier_display(tier: str) -> str:

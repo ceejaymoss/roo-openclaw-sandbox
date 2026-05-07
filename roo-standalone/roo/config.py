@@ -36,6 +36,12 @@ MODEL_TIERS: Dict[str, ModelSpec] = {
     # Phase 5: off-topic / charter-alignment classifier. T1 — fires before
     # the (more expensive) intent expansion so it gates token spend.
     "offtopic_classify":  ModelSpec(tier="T1", model="gpt-5-mini",  max_tokens=64,   reasoning_effort="low"),
+    # Phase 6: heartbeat cost-gate. T1 decides whether the proactive loop
+    # should act *at all*; only on a True does the (much more expensive)
+    # T3 act-path fire. This split is what makes a 30-min loop affordable
+    # at thousands of users.
+    "heartbeat_classify": ModelSpec(tier="T1", model="gpt-5-mini",  max_tokens=128,  reasoning_effort="low"),
+    "heartbeat_act":      ModelSpec(tier="T3", model="gpt-5.5",     max_tokens=2048, reasoning_effort="medium"),
     "skill_standard":     ModelSpec(tier="T2", model="gpt-5.4",     max_tokens=4096),
     "skill_heavy":        ModelSpec(tier="T2", model="gpt-5.2",     max_tokens=8192,  reasoning_effort="high"),
     "skill_reasoning":    ModelSpec(tier="T2", model="gpt-5",       max_tokens=4096,  reasoning_effort="high"),
@@ -174,6 +180,24 @@ class Settings(BaseSettings):
     JOBS_RETRY_ATTEMPTS: int = 3
     JOBS_RETRY_DELAY_SECONDS: int = 300
     JOBS_FAILURE_STOP_AFTER_DAYS: int = 3
+
+    # --- Phase 6: heartbeat / proactive loop ----------------------------
+    # Default OFF: pilot in one channel before any wider rollout. The kill
+    # switch is read at the top of every tick so it can be flipped without
+    # a redeploy.
+    ROO_HEARTBEAT_ENABLED: bool = False
+    # Directory of per-channel HEARTBEAT.md files, keyed by Slack channel
+    # ID (e.g. data/heartbeats/C0123ABC.md). Operators add a file per
+    # channel that opts in.
+    HEARTBEAT_DIR: str = "data/heartbeats"
+    # Light context = how many recent messages to feed the T1 classify
+    # pass. Keep this small — the whole point of T1 is a cheap "should I
+    # act?" decision; if you need 50 messages of context to decide that,
+    # the heartbeat has the wrong job description.
+    HEARTBEAT_LIGHT_CONTEXT_MESSAGES: int = 10
+    # Full context = how many messages the T3 act path sees. Larger than
+    # light because by the time we're acting, the cost is justified.
+    HEARTBEAT_FULL_CONTEXT_MESSAGES: int = 40
 
     @property
     def default_llm_provider(self) -> str:

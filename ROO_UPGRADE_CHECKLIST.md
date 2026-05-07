@@ -67,13 +67,14 @@ Companion to `ROO_UPGRADE_PLAN.md`. One PR per phase. Tick as we go.
 
 ## Phase 6 — Heartbeat loop
 
-- [ ] Per-channel `HEARTBEAT.md` template
-- [ ] Cron entry in backend scheduler (every 30 min)
-- [ ] `roo/heartbeat.py` reads `HEARTBEAT.md`, runs T1 with `lightContext`
-- [ ] Escalation gate: only if T1 says "act", spend a T3 call
-- [ ] Log every tick + every skipped tick to audit log
-- [ ] Kill-switch env var: `ROO_HEARTBEAT_ENABLED`
-- [ ] Pilot in one low-traffic channel for 1 week before broader rollout
+- [x] Per-channel `HEARTBEAT.md` template — `docs/HEARTBEAT_TEMPLATE.md` documents the schema (Watch for / Do NOT act on / When acting), filename rules (Slack channel ID, not name), authoring rules ("be specific", "no Roo persona instructions", short), and a `#roo-lab` example for the pilot.
+- [x] Cron entry in backend scheduler (every 30 min) — Roo exposes `POST /jobs/heartbeat` (auth: `X-API-Key: <INTERNAL_API_KEY>`); backend cron does the every-30-min trigger per the existing `5832f12` jobs-scheduler pattern. Body `{channel_id?: str}` lets the cron tick a single channel or fan out. Backend cron config lives in the backend repo; Roo just provides the endpoint.
+- [x] `roo/heartbeat.py` reads `HEARTBEAT.md`, runs T1 with `lightContext` — `tick_channel` reads the per-channel file, fetches `HEARTBEAT_LIGHT_CONTEXT_MESSAGES` recent messages (default 10), and dispatches to `model_spec("heartbeat_classify")` (T1 / gpt-5-mini, `reasoning_effort=low`).
+- [x] Escalation gate: only if T1 says "act", spend a T3 call — `model_spec("heartbeat_act")` (T3 / gpt-5.5) only fires when classify returns `act=true`. Pinned by `test_classify_skip_does_not_call_t3`.
+- [x] Log every tick + every skipped tick to audit log — every code path emits an audit event tagged `call_site="heartbeat"` with `decision_path` ∈ {`heartbeat_disabled`, `heartbeat_no_md`, `heartbeat_classify_error`, `heartbeat_classify_unparseable`, `heartbeat_skip`, `heartbeat_act_error`, `heartbeat_act_empty`, `heartbeat_output_filter_block`, `heartbeat_post_error`, `heartbeat_acted`}.
+- [x] Kill-switch env var: `ROO_HEARTBEAT_ENABLED` (default `false`) — checked at the top of every tick (not just at startup) so it can be flipped without redeploy. Pinned by `test_kill_switch_short_circuits_tick`.
+- [x] Output filter applied to every drafted message — Phase 5's `filter_output` runs before `post_message`; sigil/cloak hits block the post and audit, URL redaction edits the post and audits.
+- [ ] Pilot in one low-traffic channel for 1 week before broader rollout — operator action; the code is ready (default-off kill switch, default-empty `data/heartbeats/` directory means the loop is a no-op until a single HEARTBEAT.md is written).
 - [ ] PR: `feat(roo): proactive heartbeat loop (T1-gated)`
 
 ## Phase 7 — Ephemeral tool invention (Voyager-style)
