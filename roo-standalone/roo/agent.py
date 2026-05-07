@@ -16,7 +16,9 @@ from .content_intent import (
     normalize_slack_text,
     parse_routing_intent,
 )
+from .intent import IntentExpansion, expand_intent
 from .llm import chat
+from .orchestrator import orchestrate, single_intent_passthrough
 from .skills.loader import Skill, load_skills
 from .skills.executor import SkillExecutor
 from .slack_client import get_thread_messages
@@ -134,14 +136,89 @@ class RooAgent:
         if fast_result:
             print(f"⚡ Fast Path matched!")
             return fast_result
-        
-        # 2. Select appropriate skill (LLM Routing)
-        skill = routing_intent["skill"] if routing_intent else await self._select_skill(
-            clean_text,
-            thread_history,
-            channel_id,
-            thread_ts,
-        )
+
+        # 2. Intent expansion (T3) + skill selection.
+        #
+        # When `routing_intent` already matched a deterministic regex pattern,
+        # the user's ask is unambiguous — skip the T3 expansion call and stay
+        # on the existing single-skill path.
+        #
+        # Otherwise, run intent expansion. Three branches:
+        #   - clarification_needed → post the targeted question, do not guess
+        #   - multi-intent         → orchestrator fans out + T3 synthesises
+        #   - single-intent        → resolve to a skill (or fall back to LLM router)
+        expansion: Optional[IntentExpansion] = None
+        if routing_intent:
+            skill = routing_intent["skill"]
+        else:
+            available_skill_names = [s.name for s in self.skills]
+            expansion_audit = {
+                "user": user_id,
+                "channel": channel_id,
+                "message_id": kwargs.get("message_id") or thread_ts,
+                "decision_path": "agent->intent_expansion",
+            }
+            expansion = await expand_intent(
+                clean_text,
+                thread_history,
+                available_skills=available_skill_names,
+                audit_context=expansion_audit,
+            )
+            print(
+                f"🧭 Intent expansion: primary={expansion.primary_intent!r} "
+                f"secondary={expansion.secondary_intents} "
+                f"clarification={expansion.clarification_needed} "
+                f"tier={expansion.complexity_tier}"
+            )
+
+            if expansion.clarification_needed and expansion.clarification_question:
+                return {
+                    "message": expansion.clarification_question,
+                    "skill_used": "clarification",
+                    "data": {
+                        "primary_intent": expansion.primary_intent,
+                        "secondary_intents": expansion.secondary_intents,
+                    },
+                }
+
+            if expansion.is_multi_intent:
+                orchestration = await orchestrate(
+                    expansion=expansion,
+                    skills=self.skills,
+                    skill_executor=self.skill_executor,
+                    text=clean_text,
+                    user_id=user_id,
+                    channel_id=channel_id,
+                    thread_ts=thread_ts,
+                    thread_history=thread_history,
+                    param_overrides=param_overrides,
+                    audit_context={
+                        "user": user_id,
+                        "channel": channel_id,
+                        "message_id": kwargs.get("message_id") or thread_ts,
+                    },
+                )
+                if orchestration.primary_skill:
+                    self._remember_selected_skill(
+                        orchestration.primary_skill,
+                        channel_id,
+                        thread_ts,
+                        clean_text,
+                    )
+                return {
+                    "message": orchestration.message,
+                    "skill_used": orchestration.primary_skill or "orchestrator",
+                    "data": orchestration.data,
+                    "blocks": orchestration.blocks,
+                    "suppress_post": orchestration.suppress_post,
+                }
+
+            skill = single_intent_passthrough(expansion, self.skills) or await self._select_skill(
+                clean_text,
+                thread_history,
+                channel_id,
+                thread_ts,
+            )
 
         if skill:
             print(f"🎯 Selected skill: {skill.name}")

@@ -40,16 +40,16 @@ Companion to `ROO_UPGRADE_PLAN.md`. One PR per phase. Tick as we go.
 
 ## Phase 4 — Intent expansion + orchestrator (the actual agentic upgrade)
 
-- [ ] Add `openai-agents` SDK to `requirements.txt`
-- [ ] New `roo/intent.py` with `expand_intent(message, thread) -> IntentExpansion` (T1)
-- [ ] `IntentExpansion` schema: `{primary_intent, secondary_intents[], clarification_needed, complexity_tier}`
-- [ ] Wire `expand_intent` into `roo/agent.py` between L532 and L713
-- [ ] If `clarification_needed`: post a single targeted clarification question, do not guess
-- [ ] New `roo/orchestrator.py` using OpenAI Agents SDK handoff primitive
-- [ ] Orchestrator: when `secondary_intents` non-empty, fan out skills (sequential or parallel), then T3 synthesis pass
-- [ ] Replace single-skill dispatch in `roo/executor.py:112-129` with orchestrator call
-- [ ] Preserve T0 fast-path at `roo/agent.py:473-532` (no regression on $0 paths)
-- [ ] Tests: multi-intent decomposition, clarification path, single-intent passthrough
+- [x] Add `openai-agents` SDK to `requirements.txt` (pinned `>=0.0.10`; orchestrator imports lazily so tests pass without it installed)
+- [x] New `roo/intent.py` with `expand_intent(message, thread) -> IntentExpansion` — uses `model_spec("intent_expansion")` (T3 / gpt-5.5), per Phase 3 registration. The `(T1)` in the original line was an outdated note from earlier planning.
+- [x] `IntentExpansion` schema: `{primary_intent, secondary_intents[], clarification_needed, clarification_question, complexity_tier, raw}`
+- [x] Wire `expand_intent` into `roo/agent.py` after the T0 fast-path and before the LLM router; explicit `routing_intent` regex matches still bypass T3 expansion to keep deterministic paths free
+- [x] If `clarification_needed` (and a question is present): return `{skill_used: "clarification"}` with the targeted question, do not guess
+- [x] New `roo/orchestrator.py` — fan-out + T3 synthesis using `model_spec("thread_synthesis")`. Wraps the run in `agents.trace` when `openai-agents` is installed (lazy import); falls through to a no-op context manager otherwise so the SDK is not a hard dependency for tests.
+- [x] Orchestrator: when `secondary_intents` non-empty, fan out via `asyncio.gather` (parallel) over `SkillExecutor.execute`, then T3 synthesis pass; falls back to concatenated step messages if synthesis fails
+- [x] Replace single-skill dispatch — done in `roo/agent.py` (the actual single-skill dispatch site). The per-skill handler chain at `roo/skills/executor.py:112-129` is the implementation layer (mlai-points / content-factory / etc.) and is correctly left alone — the orchestrator calls into it for each fanned-out intent.
+- [x] Preserve T0 fast-path at `roo/agent.py:473-532` — `_try_fast_path` still runs first; verified by `test_handle_mention_t0_fast_path_skips_expansion`
+- [x] Tests: multi-intent decomposition, clarification path, single-intent passthrough — `roo/tests/test_intent_orchestrator.py` (20 tests, all pass; full suite 282/282 excluding the 5 pre-existing `test_content_factory_article_flow` failures present on `main`)
 - [ ] PR: `feat(roo): intent expansion + orchestrator-workers via Agents SDK`
 
 ## Phase 5 — Enterprise harness
