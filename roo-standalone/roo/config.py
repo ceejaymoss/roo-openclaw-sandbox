@@ -3,8 +3,62 @@ Roo Standalone Configuration
 
 Pydantic Settings for environment-based configuration.
 """
-from typing import Optional
+from dataclasses import dataclass
+from typing import Dict, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """Resolved model parameters for a single LLM call-site.
+
+    `tier` is a label (T0-T4) used by audit logs and to coordinate phase-by-phase
+    upgrades — call-sites declare *purpose*, the tier system decides *which model*.
+    See ROO_UPGRADE_PLAN.md §2 for the tier table.
+    """
+    tier: str
+    model: str
+    max_tokens: int = 2048
+    reasoning_effort: Optional[str] = None
+
+
+# Phase 1 intent: preserve current behaviour. Each entry below mirrors the
+# literal model/params that used to be hardcoded at the call-site.
+# Phase 2 will swap T1 entries to gpt-5-mini; Phase 3 will introduce T3
+# entries pointing at gpt-5.5. Call-sites do not change between phases.
+MODEL_TIERS: Dict[str, ModelSpec] = {
+    # Phase 2: router downgraded to T1 model for ~10x cost reduction on the
+    # high-frequency classify path. See ROO_UPGRADE_PLAN.md §2.
+    "router":             ModelSpec(tier="T1", model="gpt-5-mini",  max_tokens=512,   reasoning_effort="low"),
+    "router_fallback":    ModelSpec(tier="T1", model="gpt-5.4",     max_tokens=512),
+    "extract_json":       ModelSpec(tier="T1", model="gpt-4o-mini", max_tokens=1024),
+    "classify_short":     ModelSpec(tier="T1", model="gpt-4o-mini", max_tokens=100),
+    "skill_standard":     ModelSpec(tier="T2", model="gpt-5.4",     max_tokens=4096),
+    "skill_heavy":        ModelSpec(tier="T2", model="gpt-5.2",     max_tokens=8192,  reasoning_effort="high"),
+    "skill_reasoning":    ModelSpec(tier="T2", model="gpt-5",       max_tokens=4096,  reasoning_effort="high"),
+    # Phase 3: T3/T4 enabled. No call-site uses them yet — Phase 4 (orchestrator
+    # + intent expansion) and Phase 6 (heartbeat / weekly digest) will wire them.
+    "intent_expansion":   ModelSpec(tier="T3", model="gpt-5.5",     max_tokens=2048,  reasoning_effort="medium"),
+    "thread_synthesis":   ModelSpec(tier="T3", model="gpt-5.5",     max_tokens=8192,  reasoning_effort="medium"),
+    "orchestrator_plan":  ModelSpec(tier="T3", model="gpt-5.5",     max_tokens=4096,  reasoning_effort="high"),
+    "weekly_digest":      ModelSpec(tier="T4", model="gpt-5.5-pro", max_tokens=16384, reasoning_effort="high"),
+}
+
+
+def model_spec(name: str) -> ModelSpec:
+    """Look up the ModelSpec for a named call-site.
+
+    Raises KeyError if the call-site is not registered — every LLM call-site
+    must be declared in MODEL_TIERS so audit logs can attribute cost and so
+    upgrades are coordinated centrally.
+    """
+    try:
+        return MODEL_TIERS[name]
+    except KeyError as e:
+        raise KeyError(
+            f"Unknown model call-site {name!r}. Register it in MODEL_TIERS "
+            f"(roo/config.py) before use."
+        ) from e
 
 
 class Settings(BaseSettings):

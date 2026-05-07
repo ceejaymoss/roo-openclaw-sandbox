@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from typing import Optional, List, Dict, Any
 from enum import Enum
 
-from .config import get_settings
+from . import audit
+from .config import MODEL_TIERS, get_settings
 
 
 class LLMProvider(str, Enum):
@@ -52,7 +53,9 @@ class OpenAIClient(BaseLLMClient):
     async def chat(self, messages: List[Dict[str, str]], **kwargs) -> LLMResponse:
         """Send chat completion request."""
         model = kwargs.get("model", self.model)
-        # Newer OpenAI models (gpt-5+, o-series) have different param requirements
+        # Reasoning-family models (gpt-5+ including gpt-5.5/gpt-5.5-pro, o1, o3)
+        # require max_completion_tokens, omit temperature, and accept reasoning_effort
+        # ∈ {none, low, medium, high, xhigh}. The gpt-5 prefix covers all minor versions.
         is_reasoning_model = model.startswith(("gpt-5", "o1", "o3"))
         max_tokens_key = "max_completion_tokens" if is_reasoning_model else "max_tokens"
         create_kwargs = {
@@ -65,17 +68,31 @@ class OpenAIClient(BaseLLMClient):
             create_kwargs["temperature"] = kwargs.get("temperature", 0.7)
         if "extra_body" in kwargs:
             create_kwargs["extra_body"] = kwargs["extra_body"]
-        if "reasoning_effort" in kwargs:
+        if kwargs.get("reasoning_effort") is not None:
             create_kwargs["reasoning_effort"] = kwargs["reasoning_effort"]
 
+        audit_context = kwargs.get("audit_context") or {}
+        started = audit.now_ms()
         response = await self.client.chat.completions.create(**create_kwargs)
-        
+        latency_ms = audit.now_ms() - started
+
+        prompt_tokens = response.usage.prompt_tokens if response.usage else 0
+        completion_tokens = response.usage.completion_tokens if response.usage else 0
+
+        _emit_audit(
+            audit_context=audit_context,
+            model=response.model or model,
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            latency_ms=latency_ms,
+        )
+
         return LLMResponse(
             content=response.choices[0].message.content or "",
             model=response.model,
             usage={
-                "prompt_tokens": response.usage.prompt_tokens if response.usage else 0,
-                "completion_tokens": response.usage.completion_tokens if response.usage else 0
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens
             }
         )
     
@@ -221,3 +238,38 @@ async def embed(text: str) -> List[float]:
     """Convenience function for generating embeddings."""
     client = get_default_client()
     return await client.embed(text)
+
+
+def _emit_audit(
+    audit_context: Dict[str, Any],
+    model: str,
+    tokens_in: int,
+    tokens_out: int,
+    latency_ms: int,
+) -> None:
+    """Best-effort audit emission for one LLM call.
+
+    `audit_context` is opt-in metadata supplied by the caller (call-site key,
+    Slack message_id, channel, etc). Tier is resolved from the call-site key
+    when available, otherwise left blank.
+    """
+    call_site = audit_context.get("call_site", "unknown")
+    tier = ""
+    if call_site in MODEL_TIERS:
+        tier = MODEL_TIERS[call_site].tier
+
+    event = audit.AuditEvent(
+        timestamp=audit.now_ms() / 1000.0,
+        call_site=call_site,
+        tier=tier,
+        model=model,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        latency_ms=latency_ms,
+        message_id=audit_context.get("message_id"),
+        user=audit_context.get("user"),
+        channel=audit_context.get("channel"),
+        skill=audit_context.get("skill"),
+        decision_path=audit_context.get("decision_path"),
+    )
+    audit.record(event)
